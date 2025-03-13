@@ -14,7 +14,7 @@ def basic_colorref(path):
     # Track the stability of each graph
     not_stable_graph = {graph: True for graph in graph_lists}
     #Track how many iterations each graph needs to become stable
-    iterations = {i:21 for i in range(len(graph_lists))}
+    iterations = {i:0 for i in range(len(graph_lists))}
     #Track frequencies of each graph so we know the frequencies of each colour
     previous_frequencies = {i: [len(graph_lists[i].vertices)] for i in range(len(graph_lists))}
 
@@ -31,6 +31,7 @@ def basic_colorref(path):
         color_to_color_identifier = {color: index for index, color in enumerate(sorted(set(new_colors.values())))}
         #update new_colors
         new_colors = {vertex: color_to_color_identifier[color] for vertex, color in new_colors.items()}
+        refinement_occurred = False  # Track if any refinement happens in this iteration
 
         # Check if the graph's coloring refinement
         # has stabilized by comparing frequencies (should always be lowering or equal)
@@ -45,11 +46,15 @@ def basic_colorref(path):
                 iterations[i] += 1
                 previous_frequencies[i] = current_frequencies
                 not_stable_graph[graph] = True
+                refinement_occurred = True
             else:
                 #Frequencies are stable compared to last iteration
                 #meaning we are already done with refining
                 not_stable_graph[graph] = False
-
+        if refinement_occurred:
+            for i, graph in enumerate(graph_lists):
+                if not_stable_graph[graph]:
+                    iterations[i] += 1
         colors = new_colors  # Update colors for the next iteration
 
     # Now we gather the results
@@ -82,8 +87,8 @@ def basic_colorref(path):
 
         # Create a sorted list of color frequencies
         stable_color_freqs = [k for k, v in sorted(freq_of_freqs.items()) for _ in range(v)]
-        # if iterations[index] != 0:
-        #     iterations[index] +=1
+        if iterations[index] != 0:
+            iterations[index] +=1
 
         # one = len(signature_groups[index])
         # two = len(freq_of_freqs[0])
@@ -97,5 +102,5 @@ def basic_colorref(path):
     print(results)
     return results
 
-path = "../../Assignment1/samples/test_graph_check.grl"
+path = "sample_graphs/test_iter.grl"
 basic_colorref(path)
