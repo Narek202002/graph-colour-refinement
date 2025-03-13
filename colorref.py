@@ -102,5 +102,5 @@ def basic_colorref(path):
     print(results)
     return results
 
-path = "sample_graphs/test_iter.grl"
+path = "SampleGraphsColourRefinement/test_iter.grl"
 basic_colorref(path)
