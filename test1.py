@@ -1,510 +1,322 @@
 import os
 import sys
 import time
-from graph import Graph, Vertex
+from graph import Graph, Vertex, Edge
 from graph_io import load_graph
-from line_profiler_pycharm import profile
-from collections import defaultdict, Counter, deque
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
-import threading
-import functools
+from collections import defaultdict, Counter
 
 
-#####################################
-# High-Performance Color Refinement
-#####################################
-@profile
-def fast_color_refinement(vertices, initial_colors=None):
-    """Optimized array-based implementation of color refinement."""
-    # Create vertex indexing for faster access
-    vertex_list = list(vertices)
-    vertex_to_index = {v: i for i, v in enumerate(vertex_list)}
-
-    # Initialize colors
-    if initial_colors is None:
-        color_array = [v.degree for v in vertex_list]
-    else:
-        color_array = [initial_colors[v] for v in vertex_list]
-
-    # Pre-compute adjacency lists using indices instead of objects
-    neighbor_indices = []
-    for v in vertex_list:
-        neighbor_indices.append([vertex_to_index[n] for n in v.neighbours])
-
-    # Keep refining until stable
-    changed = True
-    iteration = 0
-
-    while changed and iteration < 1000:
-        iteration += 1
-        changed = False
-
-        # Compute signatures efficiently
-        signatures = []
-        for i, v in enumerate(vertex_list):
-            # Get neighbor colors by direct array indexing
-            neighbor_colors = [color_array[idx] for idx in neighbor_indices[i]]
-            neighbor_colors.sort()  # Sort in-place
-            # Use current color as first element for faster comparison
-            signatures.append((color_array[i], tuple(neighbor_colors)))
-
-        # Map signatures to new colors
-        unique_signatures = {}
-        next_color = 0
-        new_colors = [0] * len(vertex_list)
-
-        for i, sig in enumerate(signatures):
-            if sig not in unique_signatures:
-                unique_signatures[sig] = next_color
-                next_color += 1
-
-            new_color = unique_signatures[sig]
-            if new_color != color_array[i]:
-                changed = True
-            new_colors[i] = new_color
-
-        color_array = new_colors
-
-    # Convert back to the expected dictionary format
-    return {vertex_list[i]: color_array[i] for i in range(len(vertex_list))}
-
-
-#####################################
-# Optimized LRU Cache Implementation
-#####################################
-
-class LRUCache:
-    """Simple LRU cache implementation for isomorphism results"""
-
-    def __init__(self, capacity=10000):
-        self.capacity = capacity
-        self.cache = {}
-        self.queue = deque()
-
-    def get(self, key):
-        if key in self.cache:
-            # Move to the end to mark as recently used
-            self.queue.remove(key)
-            self.queue.append(key)
-            return self.cache[key]
-        return None
-
-    def put(self, key, value):
-        if key in self.cache:
-            self.queue.remove(key)
-        elif len(self.cache) >= self.capacity:
-            # Remove least recently used item
-            oldest = self.queue.popleft()
-            del self.cache[oldest]
-
-        self.cache[key] = value
-        self.queue.append(key)
-
-
-# Thread-safe LRU cache for isomorphism counting
-iso_cache = LRUCache(capacity=100000)
-iso_cache_lock = threading.Lock()
-cache_stats = {"hits": 0, "misses": 0}
-
-
-#####################################
-# Optimized Individualization Refinement
-#####################################
-
-def create_fast_key(G, H, D, I):
-    """Create an efficient cache key"""
-    g_id = id(G)
-    h_id = id(H)
-    # Use vertex IDs with position information for uniqueness
-    d_hash = sum((i + 1) * hash(id(v)) for i, v in enumerate(D)) if D else 0
-    i_hash = sum((i + 1) * hash(id(v)) for i, v in enumerate(I)) if I else 0
-    return (g_id, h_id, d_hash, i_hash)
-
-
-@profile
-def count_isomorphisms(G, H, D, I, depth=0):
+def color_refinement(G):
     """
-    Count isomorphisms between graphs G and H where vertices in D are mapped to vertices in I.
-    Optimized version with efficient caching and array-based operations.
+    Perform color refinement to partition vertices.
+    Returns a dictionary mapping vertices to their color.
     """
-    # Early termination for obvious cases
-    if len(G.vertices) != len(H.vertices):
-        return 0
+    # Initial coloring by degree
+    colors = {v: v.degree for v in G.vertices}
 
-    # Create efficient cache key
-    cache_key = create_fast_key(G, H, D, I)
+    stable = False
+    while not stable:
+        stable = True
+        # For each vertex, create a signature based on neighbors' colors
+        new_colors = {}
+        for v in G.vertices:
+            # Create signature: (current color, multiset of neighbor colors)
+            neighbor_colors = sorted(colors[n] for n in v.neighbours)
+            signature = (colors[v], tuple(neighbor_colors))
+            new_colors[v] = signature
 
-    # Check cache first with optimized access
-    with iso_cache_lock:
-        cached_result = iso_cache.get(cache_key)
-        if cached_result is not None:
-            cache_stats["hits"] += 1
-            return cached_result
-        cache_stats["misses"] += 1
+        # Assign new integer colors based on signatures
+        color_map = {sig: i for i, sig in enumerate(sorted(set(new_colors.values())))}
+        new_int_colors = {v: color_map[sig] for v, sig in new_colors.items()}
 
-    # Unified vertex set
-    g_vertices = list(G.vertices)
-    h_vertices = list(H.vertices)
-    all_vertices = g_vertices + h_vertices
+        # Check if refinement was done
+        if any(colors[v] != new_int_colors[v] for v in G.vertices):
+            stable = False
 
-    # More efficient graph membership tracking
-    graph_membership = {}
-    for v in g_vertices:
-        graph_membership[v] = 0
-    for v in h_vertices:
-        graph_membership[v] = 1
+        colors = new_int_colors
 
-    # Initial coloring with individualization
-    initial_colors = {v: 1 for v in all_vertices}
+    return colors
 
-    # Set individualized vertex colors
-    for i, x in enumerate(D):
-        initial_colors[x] = i + 2
-    for i, y in enumerate(I):
-        initial_colors[y] = i + 2
 
-    # Apply optimized color refinement
-    colors = fast_color_refinement(all_vertices, initial_colors)
+def count_isomorphisms(G, H, g_to_h=None, h_to_g=None, g_colors=None, h_colors=None, depth=0):
+    """
+    Optimized isomorphism counter using color refinement and smart vertex selection.
+    """
+    if g_to_h is None:
+        g_to_h = {}
+        h_to_g = {}
 
-    # Efficiently check color distributions
-    g_colors = defaultdict(int)
-    h_colors = defaultdict(int)
+        # Perform color refinement if not provided
+        if g_colors is None:
+            g_colors = color_refinement(G)
+        if h_colors is None:
+            h_colors = color_refinement(H)
 
-    for v in all_vertices:
-        if graph_membership[v] == 0:
-            g_colors[colors[v]] += 1
-        else:
-            h_colors[colors[v]] += 1
-
-    # Quick check for unbalanced coloring
-    for color in set(g_colors) | set(h_colors):
-        if g_colors[color] != h_colors[color]:
-            with iso_cache_lock:
-                iso_cache.put(cache_key, 0)
+        # Quick check: color distributions must match
+        g_color_counts = Counter(g_colors.values())
+        h_color_counts = Counter(h_colors.values())
+        if g_color_counts != h_color_counts:
             return 0
 
-    # Discrete coloring - found a single isomorphism
-    if all(count == 1 for count in g_colors.values()):
-        with iso_cache_lock:
-            iso_cache.put(cache_key, 1)
+    # If all vertices are mapped, we found an isomorphism
+    if len(g_to_h) == len(G.vertices):
         return 1
 
-    # Choose a color class for branching with better heuristics
-    candidate_colors = [(color, count) for color, count in g_colors.items() if count > 1]
-    if not candidate_colors:
-        with iso_cache_lock:
-            iso_cache.put(cache_key, 0)
-        return 0
+    # Choose unmapped vertex from G with most mapped neighbors (most constrained)
+    unmapped_g = [(v, sum(1 for n in v.neighbours if n in g_to_h))
+                  for v in G.vertices if v not in g_to_h]
+    g_vertex, _ = max(unmapped_g, key=lambda x: x[1])
 
-    # Choose smallest color class for minimal branching
-    chosen_color, _ = min(candidate_colors, key=lambda x: x[1])
+    # Get candidates from H with same color
+    g_color = g_colors[g_vertex]
+    candidates = [v for v in H.vertices
+                  if v not in h_to_g and g_color == h_colors[v]]
 
-    # Get candidates with pre-filtering by color
-    candG = [v for v in g_vertices if colors[v] == chosen_color]
-    candH = [v for v in h_vertices if colors[v] == chosen_color]
+    # Optimization: Sort candidates by how many mapped neighbors they share
+    # This promotes early success or failure
+    def candidate_score(h_v):
+        shared_mapped = 0
+        for g_n in g_vertex.neighbours:
+            if g_n in g_to_h and g_to_h[g_n] in h_v.neighbours:
+                shared_mapped += 1
+        return shared_mapped
 
-    # More intelligent vertex selection using multiple criteria
-    def vertex_score(v):
-        # Combined metric for better pruning
-        neighbor_colors = [colors[n] for n in v.neighbours]
-        return (v.degree, sum(neighbor_colors), len(set(neighbor_colors)))
+    candidates.sort(key=candidate_score, reverse=True)
 
-    # Choose best vertex for branching
-    x = max(candG, key=vertex_score)
-
-    # Sort candidates by multiple criteria for better pruning
-    candH.sort(key=vertex_score, reverse=True)
-
-    # Count isomorphisms through branching
     count = 0
-
-    # Adaptive parallelization based on problem size and depth
-    parallelize = (len(candH) > 4 and depth == 0 and len(g_vertices) > 20)
-
-    if parallelize:
-        # Choose optimal worker count
-        workers = min(8, len(candH))
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            # Use chunking for better thread efficiency
-            chunk_size = max(1, len(candH) // (workers * 2))
-            futures = []
-
-            # Submit work in chunks
-            for i in range(0, len(candH), chunk_size):
-                chunk = candH[i:min(i + chunk_size, len(candH))]
-                for y in chunk:
-                    futures.append(executor.submit(
-                        count_isomorphisms, G, H, D + (x,), I + (y,), depth + 1
-                    ))
-
-            # Collect results
-            for future in as_completed(futures):
-                count += future.result()
-    else:
-        # Sequential processing with early stopping
-        for y in candH:
-            # Early similarity check for better pruning
-            if x.degree == y.degree:
-                count += count_isomorphisms(G, H, D + (x,), I + (y,), depth + 1)
-                # Early termination if we already found isomorphisms (optional)
-                if depth > 2 and count > 0 and len(candH) > 10:
+    for h_vertex in candidates:
+        # Check if mapping g_vertex to h_vertex preserves adjacency with mapped vertices
+        valid = True
+        for g_n in g_vertex.neighbours:
+            if g_n in g_to_h:
+                h_n = g_to_h[g_n]
+                if not h_vertex.is_adjacent(h_n):
+                    valid = False
                     break
 
-    # Cache result efficiently
-    with iso_cache_lock:
-        iso_cache.put(cache_key, count)
+        if not valid:
+            continue
+
+        # Also check the other direction
+        for g_n in g_to_h:
+            h_n = g_to_h[g_n]
+            if g_vertex.is_adjacent(g_n) != h_vertex.is_adjacent(h_n):
+                valid = False
+                break
+
+        if valid:
+            # Add the mapping and continue
+            g_to_h[g_vertex] = h_vertex
+            h_to_g[h_vertex] = g_vertex
+
+            # Recurse
+            count += count_isomorphisms(G, H, g_to_h, h_to_g, g_colors, h_colors, depth + 1)
+
+            # Backtrack
+            del g_to_h[g_vertex]
+            del h_to_g[h_vertex]
 
     return count
 
 
-#####################################
-# Optimized Union-Find Implementation
-#####################################
+def count_automorphisms(G):
+    """Optimized automorphism counter."""
+    # Perform color refinement on G
+    g_colors = color_refinement(G)
 
-class UnionFind:
-    """Efficient Union-Find data structure for grouping"""
+    # Create a copy of the graph
+    H = Graph(directed=G.directed)
+    vertex_map = {}
 
-    def __init__(self, n):
-        self.parent = list(range(n))
-        self.rank = [0] * n
+    # Copy vertices
+    for v in G.vertices:
+        new_v = Vertex(H, v.label)
+        H.add_vertex(new_v)
+        vertex_map[v] = new_v
 
-    def find(self, x):
-        if self.parent[x] != x:
-            self.parent[x] = self.find(self.parent[x])  # Path compression
-        return self.parent[x]
+    # Copy edges
+    for v in G.vertices:
+        for n in v.neighbours:
+            if not H.find_edge(vertex_map[v], vertex_map[n]):
+                new_edge = Edge(vertex_map[v], vertex_map[n])
+                H.add_edge(new_edge)
 
-    def union(self, x, y):
-        root_x = self.find(x)
-        root_y = self.find(y)
+    # Map colors to the new graph
+    h_colors = {vertex_map[v]: color for v, color in g_colors.items()}
 
-        if root_x == root_y:
-            return
+    # Optimization: pre-map vertices with unique colors
+    g_to_h = {}
+    h_to_g = {}
 
-        # Union by rank
-        if self.rank[root_x] < self.rank[root_y]:
-            self.parent[root_x] = root_y
-        else:
-            self.parent[root_y] = root_x
-            if self.rank[root_x] == self.rank[root_y]:
-                self.rank[root_x] += 1
+    # Group vertices by color
+    color_classes = defaultdict(list)
+    for v, color in g_colors.items():
+        color_classes[color].append(v)
+
+    # For colors with only one vertex, mapping is forced
+    for color, vertices in color_classes.items():
+        if len(vertices) == 1:
+            g_v = vertices[0]
+            h_v = vertex_map[g_v]
+            g_to_h[g_v] = h_v
+            h_to_g[h_v] = g_v
+
+    return count_isomorphisms(G, H, g_to_h, h_to_g, g_colors, h_colors)
 
 
-#####################################
-# Optimized Graph Comparison Functions
-#####################################
-
-def compute_automorphism_count(graph, verbose=False):
-    """Compute the number of automorphisms for a graph."""
+def process_gr_file(file_path):
+    """Process a single graph file (.gr) - compute automorphisms only"""
+    print(f"\nProcessing graph file: {file_path}")
     start = time.time()
 
-    # Clear cache for each new computation
-    with iso_cache_lock:
-        iso_cache = LRUCache(capacity=100000)
-        cache_stats["hits"] = 0
-        cache_stats["misses"] = 0
+    with open(file_path, 'r') as f_in:
+        # Load a single graph from a .gr file
+        G = load_graph(f_in)
 
-    # Count isomorphisms from a graph to itself = automorphisms
-    count = count_isomorphisms(graph, graph, (), ())
+    # Calculate automorphisms
+    print(f"Calculating automorphisms...")
+    start_aut = time.time()
+    aut = count_automorphisms(G)
+    end_aut = time.time()
+    print(f"  Found {aut} automorphisms in {end_aut - start_aut:.2f} seconds")
 
-    elapsed = time.time() - start
-    if verbose:
-        print(
-            f"Found {count} automorphisms in {elapsed:.3f}s (cache: {cache_stats['hits']} hits, {cache_stats['misses']} misses)")
-
-    return count, elapsed
-
-
-def compare_graphs(i, j, graph_i, graph_j, verbose=False):
-    """Compare two graphs and return isomorphism count and timing."""
-    # Quick check for obvious non-isomorphism
-    if len(graph_i.vertices) != len(graph_j.vertices):
-        return i, j, 0, 0.0
-
-    # Different edge counts means not isomorphic
-    if sum(v.degree for v in graph_i.vertices) != sum(v.degree for v in graph_j.vertices):
-        return i, j, 0, 0.0
-
-    # If degree sequences don't match, graphs aren't isomorphic
-    deg_seq_i = sorted([v.degree for v in graph_i.vertices])
-    deg_seq_j = sorted([v.degree for v in graph_j.vertices])
-    if deg_seq_i != deg_seq_j:
-        return i, j, 0, 0.0
-
-    start = time.time()
-
-    # Thread-local cache for this comparison
-    local_iso_cache = LRUCache(capacity=10000)
-
-    # Count isomorphisms between the two graphs
-    count = count_isomorphisms(graph_i, graph_j, (), ())
-
-    elapsed = time.time() - start
-    if verbose:
-        if count > 0:
-            print(f"Graphs {i} and {j} are isomorphic with {count} isomorphisms (took {elapsed:.3f}s)")
-        else:
-            print(f"Graphs {i} and {j} are not isomorphic (verified in {elapsed:.3f}s)")
-
-    return i, j, count, elapsed
-
-
-def group_isomorphic_graphs(graphs, verbose=True):
-    """Group graphs by isomorphism classes using Union-Find."""
-    n = len(graphs)
-
-    if n <= 1:
-        return [[0]] if n == 1 else []
-
-    # Initialize Union-Find data structure
-    uf = UnionFind(n)
-
-    # First apply quick filtering to reduce comparisons
-    # Group by number of vertices and edges
-    initial_groups = defaultdict(list)
-    for i, graph in enumerate(graphs):
-        key = (len(graph.vertices), sum(v.degree for v in graph.vertices) // 2)
-        initial_groups[key].append(i)
-
-    # Create tasks only for graphs with matching size characteristics
-    tasks = []
-    for group in initial_groups.values():
-        if len(group) > 1:
-            for i_idx, i in enumerate(group):
-                for j in group[i_idx + 1:]:
-                    tasks.append((i, j, graphs[i], graphs[j]))
-
-    # Process in parallel with optimal chunk size
-    results = []
-    if n <= 3 or len(tasks) <= 3:  # For small graph sets, sequential is faster
-        for task in tasks:
-            results.append(compare_graphs(*task, verbose=verbose))
-    else:
-        # Determine optimal parallelization strategy
-        cpu_count = os.cpu_count() or 4
-        max_workers = min(cpu_count, len(tasks))
-        chunk_size = max(1, min(50, len(tasks) // max_workers))
-
-        with ProcessPoolExecutor(max_workers=max_workers) as executor:
-            # Submit tasks in chunks for better load balancing
-            for i in range(0, len(tasks), chunk_size):
-                chunk = tasks[i:min(i + chunk_size, len(tasks))]
-                chunk_futures = [executor.submit(compare_graphs, *task, verbose=False)
-                                 for task in chunk]
-
-                for future in as_completed(chunk_futures):
-                    i, j, count, elapsed = future.result()
-                    results.append((i, j, count, elapsed))
-                    if verbose and count > 0:
-                        print(f"Graph {i} is isomorphic to Graph {j} with {count} isomorphisms (took {elapsed:.3f}s)")
-
-    # Build isomorphism relation using Union-Find
-    for i, j, count, _ in results:
-        if count > 0:
-            uf.union(i, j)
-
-    # Extract groups from Union-Find structure
-    group_map = defaultdict(list)
-    for i in range(n):
-        group_map[uf.find(i)].append(i)
-
-    return list(group_map.values())
-
-
-#####################################
-# Main Processing Functions
-#####################################
-
-def process_file(file_path):
-    """Process a single graph file with performance tracking."""
-    print(f"\nProcessing file: {file_path}")
-
-    # Reset cache and stats
-    global iso_cache
-    with iso_cache_lock:
-        iso_cache = LRUCache(capacity=100000)
-        cache_stats["hits"] = 0
-        cache_stats["misses"] = 0
-
-    # Timing and loading
-    start_time = time.time()
-    with open(file_path, 'r') as f:
-        graphs, _ = load_graph(f, read_list=True)
-
-    loading_time = time.time() - start_time
-    print(f"Loaded {len(graphs)} graphs in {loading_time:.3f} seconds")
-
-    # Quick analysis for better processing
-    sizes = [(i, len(g.vertices), sum(v.degree for v in g.vertices) // 2)
-             for i, g in enumerate(graphs)]
-    print(f"Graph sizes: {', '.join(f'#{i}: V={v}, E={e}' for i, v, e in sizes[:5])}" +
-          ("..." if len(sizes) > 5 else ""))
-
-    # Group graphs by isomorphism
-    grouping_start = time.time()
-    iso_groups = group_isomorphic_graphs(graphs)
-    grouping_time = time.time() - grouping_start
-
-    print(f"\nFound {len(iso_groups)} isomorphism groups:")
-    for i, group in enumerate(iso_groups):
-        print(f"  Group {i + 1}: {group}")
-
-    # Calculate automorphisms for each group
-    auto_start = time.time()
-    group_info = []
-    for group in iso_groups:
-        rep = group[0]
-        aut_count, aut_time = compute_automorphism_count(graphs[rep], verbose=True)
-        group_info.append((group, aut_count, aut_time))
-        print(f"Group {group}: {aut_count} automorphisms (calculated in {aut_time:.3f}s)")
-    auto_time = time.time() - auto_start
-
-    # Performance reporting
-    end_time = time.time()
-    total_time = end_time - start_time
-
-    print(f"\nPerformance metrics for {file_path}:")
-    print(f"  Total time: {total_time:.3f}s")
-    print(f"  Loading time: {loading_time:.3f}s")
-    print(f"  Grouping time: {grouping_time:.3f}s")
-    print(f"  Automorphism time: {auto_time:.3f}s")
-    print(f"  Cache stats: {cache_stats['hits']} hits, {cache_stats['misses']} misses")
+    end = time.time()
+    print(f"Total time for {file_path}: {end - start:.2f} seconds")
 
     return {
-        'iso_groups': group_info,
-        'time': total_time,
-        'metrics': {
-            'loading_time': loading_time,
-            'grouping_time': grouping_time,
-            'auto_time': auto_time,
-            'cache_hits': cache_stats['hits'],
-            'cache_misses': cache_stats['misses']
-        }
+        'automorphisms': aut,
+        'time': end - start
     }
 
 
+def process_grl_file(file_path):
+    """Process a graph list file (.grl) - find equivalence classes and automorphisms if needed"""
+    print(f"\nProcessing graph list file: {file_path}")
+    start = time.time()
+
+    with open(file_path, 'r') as f_in:
+        # Load a list of graphs from a .grl file
+        graphs, _ = load_graph(f_in, read_list=True)
+
+    # Determine if we need to compute automorphisms
+    compute_automorphisms = "basicgiaut" in file_path.lower()
+
+    # Group isomorphic graphs
+    print("Finding isomorphic groups...")
+    isomorphic_groups = []
+    visited = [False] * len(graphs)
+
+    # First, use color refinement to quickly rule out non-isomorphic graphs
+    colors = [color_refinement(G) for G in graphs]
+    signatures = {}
+
+    # Group by color signatures
+    for i, graph_colors in enumerate(colors):
+        color_counts = Counter(graph_colors.values())
+        sig = tuple(sorted(color_counts.items()))
+        if sig not in signatures:
+            signatures[sig] = []
+        signatures[sig].append(i)
+
+    # For each potential isomorphic group, verify with exact isomorphism check
+    for group_indices in signatures.values():
+        if len(group_indices) == 1:
+            # Only one graph with this signature, it's in its own group
+            isomorphic_groups.append([group_indices[0]])
+            visited[group_indices[0]] = True
+        else:
+            # Need to check isomorphism within this group
+            for i in range(len(group_indices)):
+                if visited[group_indices[i]]:
+                    continue
+
+                # Start a new group
+                current_group = [group_indices[i]]
+                visited[group_indices[i]] = True
+
+                # Check isomorphism with other graphs in the same color class
+                for j in range(i + 1, len(group_indices)):
+                    if not visited[group_indices[j]]:
+                        g1 = graphs[group_indices[i]]
+                        g2 = graphs[group_indices[j]]
+
+                        iso_count = count_isomorphisms(g1, g2,
+                                                       g_colors=colors[group_indices[i]],
+                                                       h_colors=colors[group_indices[j]])
+
+                        if iso_count > 0:
+                            current_group.append(group_indices[j])
+                            visited[group_indices[j]] = True
+                            print(f"Graph {group_indices[i]} is isomorphic to Graph {group_indices[j]}")
+
+                isomorphic_groups.append(sorted(current_group))
+
+    # Calculate automorphisms for each group if required
+    results = []
+    for group in isomorphic_groups:
+        rep = group[0]  # Representative graph
+
+        # Compute automorphisms only if this is a basicGIAUT file
+        aut = None
+        if compute_automorphisms:
+            print(f"Calculating automorphisms for graph {rep}...")
+            start_aut = time.time()
+            aut = count_automorphisms(graphs[rep])
+            end_aut = time.time()
+            print(f"  Found {aut} automorphisms in {end_aut - start_aut:.2f} seconds")
+
+        results.append((group, aut))
+
+    end = time.time()
+    print(f"Total time for {file_path}: {end - start:.2f} seconds")
+
+    # Display results based on whether automorphisms were computed
+    print("Equivalence classes:")
+    for group, aut_count in results:
+        if aut_count is not None:
+            print(f"{group}: {aut_count}")
+        else:
+            print(f"{group}")
+
+    return {
+        'groups': results,
+        'time': end - start
+    }
+
+
+def process_file(file_path):
+    """Process a file based on its extension and name"""
+    base_name = os.path.basename(file_path).lower()
+
+    if file_path.endswith('.gr') and "basicaut" in base_name:
+        return process_gr_file(file_path)
+    elif file_path.endswith('.grl'):
+        return process_grl_file(file_path)
+    else:
+        print(f"Unsupported file type or naming convention: {file_path}")
+        return None
+
+
 def process_directory(directory):
-    """Process all .grl files in a directory with improved reporting."""
-    files = sorted([os.path.join(directory, f) for f in os.listdir(directory) if f.endswith('.grl')])
+    """Process all valid files in a directory"""
+    print(f"Processing directory: {directory}")
     all_results = {}
 
-    total_start = time.time()
-    for file in files:
-        print(f"\n{'=' * 60}\nProcessing {os.path.basename(file)}\n{'=' * 60}")
-        result = process_file(file)
-        all_results[file] = result
+    # Get all .gr and .grl files
+    files = [os.path.join(directory, f) for f in os.listdir(directory)]
+    valid_files = []
 
-    total_time = time.time() - total_start
+    # Filter files based on criteria
+    for file_path in files:
+        base_name = os.path.basename(file_path).lower()
+        if file_path.endswith('.gr') and "basicaut" in base_name:
+            valid_files.append(file_path)
+        elif file_path.endswith('.grl'):
+            valid_files.append(file_path)
 
-    # Summary report
-    print(f"\n{'=' * 60}\nOverall Summary\n{'=' * 60}")
-    print(f"Processed {len(files)} files in {total_time:.3f} seconds")
-
-    for file, results in all_results.items():
-        print(f"\n{os.path.basename(file)}:")
-        print(f"  Time: {results['time']:.3f}s")
-        print(f"  Groups: {len(results['iso_groups'])}")
-        for i, (group, aut_count, _) in enumerate(results['iso_groups']):
-            print(f"    Group {i + 1}: {len(group)} graphs, {aut_count} automorphisms")
+    # Process all valid files
+    for file_path in valid_files:
+        all_results[file_path] = process_file(file_path)
 
     return all_results
 
@@ -513,14 +325,53 @@ def main():
     if len(sys.argv) > 1:
         input_path = sys.argv[1]
     else:
-        input_path = "./SampleGraphSetBranching/cubes6.grl"
+        input_path = "./test"
+
+    overall_start = time.time()
 
     if os.path.isdir(input_path):
-        overall_results = process_directory(input_path)
+        results = process_directory(input_path)
+        print("\nSummary:")
+        for file_path, result in results.items():
+            if result:
+                base_name = os.path.basename(file_path)
+                print(f"\n{base_name}:")
+
+                if 'automorphisms' in result:
+                    print(f"Graph:\t\t#Aut:")
+                    print(f"0\t\t{result['automorphisms']}")
+                elif 'groups' in result:
+                    if "basicgiaut" in file_path.lower():
+                        print(f"Equivalence classes:\t\t#Aut:")
+                        for group, aut in result['groups']:
+                            print(f"{group}\t\t\t\t{aut}")
+                    else:
+                        print(f"Equivalence classes:")
+                        for group, _ in result['groups']:
+                            print(f"{group}")
     elif os.path.isfile(input_path):
-        process_file(input_path)
+        result = process_file(input_path)
+        if result:
+            base_name = os.path.basename(input_path)
+            print(f"\n{base_name}:")
+
+            if 'automorphisms' in result:
+                print(f"Graph:\t\t#Aut:")
+                print(f"0\t\t{result['automorphisms']}")
+            elif 'groups' in result:
+                if "basicgiaut" in input_path.lower():
+                    print(f"Equivalence classes:\t\t#Aut:")
+                    for group, aut in result['groups']:
+                        print(f"{group}\t\t\t\t{aut}")
+                else:
+                    print(f"Equivalence classes:")
+                    for group, _ in result['groups']:
+                        print(f"{group}")
     else:
-        print("Invalid input. Please provide a valid file or directory.")
+        print("Invalid input path. Please provide a valid file or directory.")
+
+    overall_end = time.time()
+    print(f"\nTotal execution time: {overall_end - overall_start:.2f} seconds")
 
 
 if __name__ == '__main__':
