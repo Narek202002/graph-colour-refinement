@@ -4,6 +4,7 @@ import time
 from graph import Graph, Vertex, Edge
 from graph_io import load_graph
 from collections import defaultdict, Counter
+import zipfile
 
 
 def color_refinement(G):
@@ -336,7 +337,12 @@ def main():
     if len(sys.argv) > 1:
         input_path = sys.argv[1]
     else:
-        input_path = "./test"
+        input_path = "./basic2025.zip" #input wanted file
+
+    if input_path.endswith(".zip"):
+        with zipfile.ZipFile(input_path, 'r') as zip_ref:
+            zip_ref.extractall("./exam_practical")
+        input_path = "./exam_practical"  # update path to extracted folder
 
     overall_start = time.time()
 
@@ -387,3 +393,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+
